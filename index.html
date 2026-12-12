@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Realm Rush</title>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Lilita+One&display=swap" rel="stylesheet">
 <style>
@@ -611,37 +611,30 @@ $('mute').onclick=()=>{muted=!muted;if(muted){stopMusic();bgmStop()}else if(stat
 
 
 // ===== Friends rooms: host runs the match, guests send input and draw the host's snapshots =====
-// ===== Online rooms over PeerJS (works on GitHub Pages; no accounts needed) =====
-const PEER_PREFIX='realmrush-v1-';
-function peerJoin(code,role){return new Promise((resolve,reject)=>{
- if(!window.Peer){reject(new Error('no-peerjs'));return}
- const hostId=PEER_PREFIX+code.toLowerCase();let peer,done=false,cbs=[],myPres={},conns=new Map(),pres=new Map(),hostConn=null,hostPres=null;
- const fail=e=>{if(done)return;done=true;try{peer.destroy()}catch(x){}reject(e)};
- const timer=setTimeout(()=>fail(new Error('timeout')),12000);
- const list=()=>{const me={peer:peer.id,isMe:true,sameTab:true,presence:myPres};
-  if(role==='host')return[me,...[...conns.keys()].filter(id=>pres.has(id)).map(id=>({peer:id,isMe:false,sameTab:false,presence:pres.get(id)}))];
-  return hostPres?[me,{peer:hostId,isMe:false,sameTab:false,presence:hostPres}]:[me]};
+// ===== Online rooms through the Realm Rush relay (Cloudflare). Works on school Wi-Fi and mobile data. =====
+const tip=t=>{const e=$('toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>e.classList.remove('on'),1800)};
+const ROOM_SERVER='wss://realm-rush-rooms.tommun76.workers.dev';
+function wsJoin(code,role){return new Promise((resolve,reject)=>{
+ const myId=(role==='host'?'h-':'g-')+Math.random().toString(36).slice(2,10);
+ let ws,done=false,cbs=[],myPres={},pres=new Map();
+ const list=()=>[{peer:myId,isMe:true,sameTab:true,presence:myPres},...[...pres].map(([id,p])=>({peer:id,isMe:false,sameTab:false,presence:p}))];
  const notify=()=>{const ps=list();for(const f of cbs){try{f({peers:ps})}catch(e){}}};
- const send=(c,m)=>{try{if(c&&c.open)c.send(m)}catch(e){}};
- const room={get myId(){return peer.id},peers:list,
-  presence(p){myPres=p||{};if(role==='host'){for(const c of conns.values())send(c,{t:'pres',p:myPres})}else send(hostConn,{t:'pres',p:myPres});return Promise.resolve()},
+ const send=m=>{try{if(ws&&ws.readyState===1)ws.send(JSON.stringify(m))}catch(e){}};
+ const fail=e=>{if(done)return;done=true;clearTimeout(timer);try{ws.close()}catch(x){}reject(e)};
+ const timer=setTimeout(()=>fail(new Error('timeout')),12000);
+ const room={get myId(){return myId},peers:list,
+  presence(p){myPres=p||{};send({t:'pres',p:myPres});return Promise.resolve()},
   onPeers(f){cbs.push(f);setTimeout(()=>f({peers:list()}),0);return()=>{cbs=cbs.filter(x=>x!==f)}},
-  leave(){cbs=[];try{peer.destroy()}catch(e){}}};
- const ok=()=>{if(done)return;done=true;clearTimeout(timer);resolve(room)};
- if(role==='host'){peer=new Peer(hostId,{debug:0});
-  peer.on('open',ok);
-  peer.on('connection',c=>{c.on('open',()=>{if(conns.size>=3){c.close();return}conns.set(c.peer,c);send(c,{t:'pres',p:myPres})});
-   c.on('data',m=>{if(m&&m.t==='pres'&&typeof m.p==='object'){pres.set(c.peer,m.p);notify()}});
-   const gone=()=>{conns.delete(c.peer);pres.delete(c.peer);notify()};c.on('close',gone);c.on('error',gone)});
-  peer.on('error',e=>fail(e));
-  peer.on('disconnected',()=>{try{peer.reconnect()}catch(e){}})}
- else{peer=new Peer({debug:0});
-  peer.on('open',()=>{hostConn=peer.connect(hostId,{reliable:true,serialization:'json'});
-   hostConn.on('open',()=>{send(hostConn,{t:'pres',p:myPres});ok()});
-   hostConn.on('data',m=>{if(m&&m.t==='pres'&&typeof m.p==='object'){hostPres=m.p;notify()}});
-   const gone=()=>{hostPres=null;notify()};hostConn.on('close',gone);hostConn.on('error',gone)});
-  peer.on('error',e=>{if(e&&e.type==='peer-unavailable')fail(new Error('no-room'));else if(!done)fail(e)})}})}
-let roomNS=window.Peer?{join:peerJoin}:null,roomDone=true;
+  leave(){cbs=[];try{ws.close()}catch(e){}}};
+ try{ws=new WebSocket(ROOM_SERVER+'/room/'+code.toUpperCase()+'?role='+role+'&id='+myId)}catch(e){fail(e);return}
+ ws.onmessage=ev=>{let m;try{m=JSON.parse(ev.data)}catch(e){return}
+  if(m.t==='hello'){if(!done){done=true;clearTimeout(timer);resolve(room)}}
+  else if(m.t==='err')fail(new Error(m.e));
+  else if(m.t==='pres'&&m.from&&m.p&&typeof m.p==='object'){pres.set(m.from,m.p);notify()}
+  else if(m.t==='leave'){if(pres.delete(m.from))notify()}};
+ ws.onerror=()=>fail(new Error('net'));
+ ws.onclose=()=>{if(!done){fail(new Error('net'));return}if(pres.size){pres.clear();notify()}}})}
+let roomNS={join:wsJoin},roomDone=true;
 function getRoom(){return Promise.resolve(roomNS)}
 const CODEABC='ABCDEFGHJKLMNPQRSTUVWXYZ',okCol=c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c),okSkin=x=>SKINS.some(o=>o.id===x)?x:'blob';
 const roomName=c=>'rr-'+c.toLowerCase();
@@ -668,7 +661,7 @@ function partyMenu(msg=''){
 async function openRoom(code,role){show(`<h2>Connecting…</h2><p class="note">Room ${esc(code)}</p>`,false);
  try{const r=await roomNS.join(code,role);net={role,code,room:r,vid:0,vote:null,ui:null,pubT:0,seats:[],myPeer:r.myId,lastEv:evI,uiKey:'',hostSeen:0,t0:performance.now(),dashN:0,lastIn:''};
   r.onPeers(ch=>{const me=ch.peers.find(p=>p.isMe&&p.sameTab);if(me)net&&(net.myPeer=me.peer);if(net&&net.role==='host'&&net.ui&&net.ui.t==='lobby')hostSeats()},()=>{});
-  return true}catch(e){const m=String(e&&(e.message||e.type)||'');partyMenu(m==='no-room'?'No room with that code. Check it and make sure the host still has the lobby open.':m==='unavailable-id'?'That code is taken. Tap Create room again.':'Could not connect. Check your internet, or try mobile data if you are on school Wi-Fi.');return false}}
+  return true}catch(e){const m=String(e&&(e.message||e.type)||'');partyMenu(m==='no-room'?'No room with that code. Check it and make sure the host still has the lobby open.':m==='unavailable-id'?'That code is taken. Tap Create room again.':m==='full'?'That room is full (4 players max).':'Could not connect. Check your internet, or try mobile data if you are on school Wi-Fi.');return false}}
 function leaveRoom(quiet){const n=net;net=null;mode='classic';if(n&&n.room){try{n.room.leave()}catch(e){}}myK=0;applyLook();if(!quiet)title()}
 async function createRoom(){const code=Array.from({length:4},()=>CODEABC[Math.floor(Math.random()*CODEABC.length)]).join('');
  if(!await openRoom(code,'host'))return;mode='party';hostLobby()}
@@ -680,9 +673,11 @@ function hostSeats(){if(!net)return;const me={name:prof.name||'Host',color:prof.
  SEATS=[...hum,...fillBots(hum)];myK=0;seatLook();if(net.ui&&net.ui.t==='lobby')lobbyView(true)}
 function lobbyView(isHost){const list=SEATS.map((x,k)=>`<li><span class="dot" style="background:${COL[k]}"></span><span class="nm">${esc(x.name)}${k===myK?' (you)':''}</span><span>${x.human?TIERS[Math.max(0,Math.min(6,x.tier|0))].n:'Bot'}</span><span class="pts">${x.human?'Player':''}</span></li>`).join('');
  const html=`<p class="kick">Friends room</p><h2>Code: <span style="letter-spacing:.15em;color:var(--hot)">${esc(net.code)}</span></h2><ol class="rank">${list}</ol>
- ${isHost?`<p class="note">Tell friends to open Realm Rush, tap Friends and type the code. Start whenever you're ready.</p><p class="row"><button class="btn" id="st">Start match</button><button class="ghost" id="lv">Leave</button></p>`
+ ${isHost?`<p class="note">Tell friends to open Realm Rush, tap Friends and type the code. Start whenever you're ready.</p><p class="row"><button class="btn" id="st">Start match</button><button class="ghost" id="sh">Share invite</button><button class="ghost" id="lv">Leave</button></p>`
  :`<p class="note">Waiting for the host to start…</p><p class="row"><button class="ghost" id="lv">Leave</button></p>`}`;
- if(ov.dataset.k!==html){show(html,false);ov.dataset.k=html;if(isHost)$('st').onclick=()=>{snd(440,.12);start('party')};$('lv').onclick=()=>leaveRoom()}}
+ if(ov.dataset.k!==html){show(html,false);ov.dataset.k=html;if(isHost){$('st').onclick=()=>{snd(440,.12);start('party')};$('sh').onclick=()=>{const u=location.origin+location.pathname+'?room='+net.code;
+   if(navigator.share)navigator.share({title:'Realm Rush',text:'Join my Realm Rush room: '+net.code,url:u}).catch(()=>{});
+   else if(navigator.clipboard)navigator.clipboard.writeText(u).then(()=>tip('Invite link copied'),()=>tip('Code: '+net.code));else tip('Code: '+net.code)}};$('lv').onclick=()=>leaveRoom()}}
 async function joinRoom(code){if(!await openRoom(code,'guest'))return;mode='party';state='lobby';show(`<h2>Joining ${esc(code)}…</h2><p class="note">Looking for the host</p>`,false);guestPresence()}
 function guestPresence(extra={}){if(!net)return;net.room.presence({role:'guest',code:net.code,name:prof.name||'Friend',color:prof.color,skin:prof.skin,acol:prof.acol,tier:prof.tier,...extra}).catch(()=>{})}
 
