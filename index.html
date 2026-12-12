@@ -606,7 +606,7 @@ function pause(){if(net||(state!=='play'&&state!=='count'&&state!=='cut'))return
  $('rs').onclick=resume;$('ql').onclick=()=>{snd(440,.12);$('pz').textContent='Pause';title()}}
 function resume(){if(state!=='paused')return;ov.hidden=true;state=pausedFrom;pausedFrom=null;$('pz').textContent='Pause';bgmStart();snd(440,.12)}
 $('pz').onclick=()=>{state==='paused'?resume():pause()};
-addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+addEventListener('visibilitychange',()=>{if(!document.hidden)return;if(net){joy=null;wantDash=false;for(const k in keys)keys[k]=false}else pause()});
 $('mute').onclick=()=>{muted=!muted;if(muted){stopMusic();bgmStop()}else if(state==='play'||state==='count')bgmStart();$('mute').textContent=muted?'Muted':'Sound'};
 
 
@@ -718,7 +718,7 @@ function netGuest(dt){const n=net,now=performance.now(),peers=n.room.peers(),hos
  if(S.ar!==arena||S.rd!==round||!P.length||n.arKey!==S.ar+':'+S.rd){arena=S.ar|0;round=S.rd|0;A=ARENAS[arena]||ARENAS[0];n.arKey=S.ar+':'+S.rd;n.g='';
   fxp=Array.from({length:70},()=>({x:rnd(0,W),y:rnd(0,H),s:Math.random()}));
   P=NAMES.map((name,k)=>({k,name,bot:false,x:0,y:0,tx:0,ty:0,vx:0,vy:0,fx:1,fy:0,fall:0,inv:0,shield:0,mega:0,sc:1,bounce:0,dashT:0,dashCd:0,trail:[],snap:1}))}
- warnCells=Array.isArray(S.hz)?S.hz.filter(i=>Number.isInteger(i)&&i>=0&&i<GW*GH):[];twist=TWISTS.find(x=>x.id===S.tw)||null;$('twist').textContent=twist?'Twist: '+twist.name:'';points=S.pt.map(x=>x|0);timeLeft=+S.tl||0;cdT=+S.cd||0;
+ warnCells=Array.isArray(S.hz)?S.hz.filter(i=>Number.isInteger(i)&&i>=0&&i<GW*GH):[];twist=TWISTS.find(x=>x.id===S.tw)||null;{const tt=twist?'Twist: '+twist.name:'';if($('twist').textContent!==tt)$('twist').textContent=tt}points=S.pt.map(x=>x|0);timeLeft=+S.tl||0;cdT=+S.cd||0;
  if(S.g&&S.g.length===GW*GH&&S.g!==n.g){let lipsDirty=!n.g;for(let i=0;i<GW*GH;i++){const ch=S.g[i];if(n.g&&n.g[i]===ch)continue;const m=ch==='.'?0:ch==='#'?2:1;if(mask[i]!==m)lipsDirty=true;mask[i]=m;own[i]=ch==='.'||ch==='-'||ch==='#'?-1:+ch;drawCell(i)}
   n.g=S.g;counts=[0,0,0,0];total=0;for(let i=0;i<GW*GH;i++){if(mask[i]===1){total++;if(own[i]>=0)counts[own[i]]++}}if(lipsDirty)calcLips()}
  (S.P||[]).forEach((a,k)=>{const p=P[k];if(!p)return;p.tx=a[0];p.ty=a[1];p.st=now;if(p.snap||Math.hypot(p.tx-p.x,p.ty-p.y)>90){p.x=p.tx;p.y=p.ty;p.snap=0}
@@ -740,14 +740,20 @@ function netGuest(dt){const n=net,now=performance.now(),peers=n.room.peers(),hos
  if(ui&&ui.t==='vote')voteDots(ui.votes||{});
  for(const p of P){const f=Math.min(1,dt*20),age=Math.min(.12,(now-(p.st||now))/1000),gx=p.fall>0?p.tx:p.tx+p.vx*age,gy=p.fall>0?p.ty:p.ty+p.vy*age;p.x+=(gx-p.x)*f;p.y+=(gy-p.y)*f;if(p.bounce>0){p.trail.push([p.x,p.y]);if(p.trail.length>10)p.trail.shift()}else p.trail=[]}
  if(state==='play'||state==='cut'||state==='count'){const [ix,iy]=input();if(wantDash){wantDash=false;n.dashN++}const key2=[Math.round(ix*100),Math.round(iy*100),n.dashN];
-  if(key2.join()!==n.lastIn){n.lastIn=key2.join();guestPresence({in:key2})}}
+  if(key2.join()!==n.lastIn&&now-(n.inT||0)>=33){n.inT=now;n.lastIn=key2.join();guestPresence({in:key2})}}
  if(state==='play'||state==='count'||state==='cut'){hudT-=dt;if(hudT<=0){hudT=.12;hud()}}}
 
 let last=performance.now();
+// one simulation step; the frame loop calls it, and while hosting a hidden/covered tab a worker clock calls it instead
+let simT=performance.now();
+function sim(dt){simT=performance.now();
+ if(state==='count'){cdT-=dt;if(cdT<=0)state='play'}else if(state==='play')update(dt);else if(state==='cut'){cut.t+=dt;if(cut.t>=(cut.d||CUT_T))applyRare()}
+ if(net&&net.role==='host')netHost(dt)}
+try{const clk=new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)'],{type:'text/javascript'})));
+ clk.onmessage=()=>{if(!net||net.role!=='host')return;const el=performance.now()-simT;if(el<50)return;let r=Math.min(.25,el/1000);while(r>1e-4){const d=Math.min(.04,r);r-=d;sim(d)}}}catch(e){}
 function loop(now){const dt=Math.min(.05,(now-last)/1000);last=now;const t=now/1000;
  if(!document.hidden){bgmTick();if(net&&net.role==='guest'){netGuest(dt);render(t,dt);requestAnimationFrame(loop);return}
-  if(state==='count'){cdT-=dt;if(cdT<=0)state='play'}else if(state==='play')update(dt);else if(state==='cut'){cut.t+=dt;if(cut.t>=(cut.d||CUT_T))applyRare()}
-  if(net&&net.role==='host')netHost(dt);
+  sim(Math.min(.05,Math.max(0,(performance.now()-simT)/1000)));
   if(state==='play'||state==='count'||state==='cut'){hudT-=dt;if(hudT<=0){hudT=.12;hud()}}render(t,dt)}
  requestAnimationFrame(loop)}
 title();requestAnimationFrame(loop);
